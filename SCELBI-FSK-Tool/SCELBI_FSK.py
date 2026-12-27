@@ -37,7 +37,7 @@ import wave
 from array import array
 from fractions import Fraction
 from functools import lru_cache
-from itertools import accumulate, cycle
+from itertools import accumulate, chain, cycle
 from operator import mul, sub
 
 # The write board divides the CPU's 250 kHz SYNC signal to make its tones:
@@ -356,7 +356,7 @@ def measure_bit(samples, rate):
     span = max(1, (len(samples) - size) // pieces)
     for start in range(0, len(samples) - size + 1, span):
         piece = samples[start:start + size]
-        total = array("d", accumulate(piece, initial=0))
+        total = array("d", accumulate(chain((0,), piece)))
         previous, sign = None, 0
         for i in range(half, size - half):
             value = piece[i] - (total[i + half] - total[i - half]) / (2 * half)
@@ -378,7 +378,7 @@ def detect_tones(samples, bit_length):
     one bit time centred on that point.
     """
     # Resample by averaging: differences of a running total at exact positions.
-    total = array("d", accumulate(samples, initial=0))
+    total = array("d", accumulate(chain((0,), samples)))
     step = bit_length / SPB
     count = int((len(samples) - 1) / step)
     at = array("d", (total[int(p)] + (p - int(p)) * samples[int(p)]
@@ -393,7 +393,7 @@ def detect_tones(samples, bit_length):
     for pair in references:
         parts = []
         for reference in pair:
-            running = array("d", accumulate(map(mul, x, cycle(reference)), initial=0.0))
+            running = array("d", accumulate(chain((0.0,), map(mul, x, cycle(reference)))))
             parts.append(array("d", map(sub, running[SPB:], running)))
         powers.append(array("d", (a * a + b * b for a, b in zip(*parts))))
     zero, one = powers
