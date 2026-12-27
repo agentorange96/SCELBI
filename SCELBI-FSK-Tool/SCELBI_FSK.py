@@ -14,6 +14,9 @@ The file extensions choose the conversion: .wav, .hex, .bin, or .txt/.asm/.src
 for MEA editor text.  Any type converts to any other.  Existing files are only
 replaced with --force.
 
+MEA's assembler needs upper case, so .asm and .src files are converted to upper
+case when read.  Use --keep-case to prevent that, or --upper to do it to a .txt.
+
 Uses the format read by SCELBI's standard page-77 tape PROM (also part of
 MEA).  Needs only the Python standard library.
 
@@ -52,6 +55,7 @@ TEXT_START, TEXT_LIMIT = 0x0800, 0x3000 # MEA text buffer: 010 000 up to its PRO
 LINE_MAX = 72
 
 TEXT_TYPES = (".txt", ".asm", ".src")
+SOURCE_TYPES = (".asm", ".src")         # assembly source: upper case unless --keep-case
 HEX_TYPES = (".hex", ".ihx", ".ihex")
 HELP_WORDS = ("help", "-help", "--help", "-h", "/?")
 
@@ -163,8 +167,14 @@ def write_bin(path, memory, start):
 
 # ------------------------------------------------------ MEA editor workspace
 
-def read_text(path, upper=False):
-    """Return memory holding the text as MEA's editor would store it."""
+def read_text(path, upper=None):
+    """Return memory holding the text as MEA's editor would store it.
+
+    upper is True or False, or None to let the file extension decide.
+    """
+    automatic = upper is None
+    if automatic:
+        upper = os.path.splitext(path)[1].lower() in SOURCE_TYPES
     with open(path, encoding="utf-8-sig") as f:
         try:
             lines = f.read().split("\n")
@@ -176,10 +186,11 @@ def read_text(path, upper=False):
         raise ConvertError(f"{path}: contains no text")
 
     text = bytearray()
-    lowercase = 0
+    lowercase = converted = 0
     for number, line in enumerate(lines, 1):
         line = line.expandtabs().rstrip() or " "    # MEA stores a blank line as a space
         if upper:
+            converted += line != line.upper()
             line = line.upper()
         lowercase += line != line.upper()
         for character in line:
@@ -189,6 +200,9 @@ def read_text(path, upper=False):
             raise ConvertError(f"{path}, line {number}: {len(line)} characters; "
                                f"MEA allows {LINE_MAX}")
         text += bytes(ord(character) | 0x80 for character in line) + b"\0"
+    if converted and automatic:
+        print(f"note: converted {converted} line(s) to upper case for MEA's assembler; "
+              "use --keep-case to prevent this")
     if lowercase:
         print(f"warning: {lowercase} line(s) contain lower case, which MEA's assembler does "
               "not accept; use --upper to convert", file=sys.stderr)
@@ -679,7 +693,11 @@ def main():
     parser.add_argument("target", nargs="?",
                         help="output; if left out, chosen as shown above")
     parser.add_argument("--force", action="store_true", help="replace existing output files")
-    parser.add_argument("--upper", action="store_true", help="convert source text to upper case")
+    case = parser.add_mutually_exclusive_group()
+    case.add_argument("--upper", dest="upper", action="store_true", default=None,
+                      help="convert text to upper case (default for .asm and .src)")
+    case.add_argument("--keep-case", dest="upper", action="store_false", default=None,
+                      help="leave upper and lower case as they are (default for .txt)")
     parser.add_argument("--start", type=octal_address, default=0, metavar="PPPLLL",
                         help="octal address of the first byte in a .bin file (default 000000)")
     audio = parser.add_argument_group("when writing a .wav")
