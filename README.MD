@@ -4,6 +4,7 @@ This includes:
 - A front panel with engraved text
 - A properly sized metal box for the chassis
 - An RS232 interface card that is compatible with the original TTY interface box
+- An FSK encoder/decoder for moving programs/source code to and from the SCELBI via the tape interface
 
 Further SCELBI Resources:
 - [SCELBI Computer Museum](https://www.scelbi.com/)
