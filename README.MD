@@ -5,6 +5,7 @@ This includes:
 - A properly sized metal box for the chassis
 - An RS232 interface card that is compatible with the original TTY interface box
 - An FSK encoder/decoder for moving programs/source code to and from the SCELBI via the tape interface
+- A patch for SCELBAL to enable SAVE/LOAD
 
 Further SCELBI Resources:
 - [SCELBI Computer Museum](https://www.scelbi.com/)

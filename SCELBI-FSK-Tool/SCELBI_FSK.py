@@ -1,21 +1,28 @@
 #!/usr/bin/env python3
 #Please Note - This tool was "vibe-coded" using Claude Opus 5.6
 
-"""Convert between SCELBI-8H/8B FSK cassette audio, Intel HEX, binary and MEA source text.
+"""Convert between SCELBI-8H/8B FSK cassette audio, Intel HEX, binary, and MEA or SCELBAL text.
 
     python SCELBI_FSK.py program.hex            -> program.wav  (load with R or 077 370)
     python SCELBI_FSK.py program.bin            -> program.wav  (starts at 000 000)
     python SCELBI_FSK.py source.txt             -> source.wav   (load with MEA's E command)
-    python SCELBI_FSK.py tape.wav               -> tape.txt if the tape holds MEA editor
-                                                    text (from W), otherwise tape.hex
+    python SCELBI_FSK.py program.bas            -> program.wav  (load with SCELBAL's LOAD)
+    python SCELBI_FSK.py tape.wav               -> tape.txt if the tape holds text (from MEA's
+                                                    W or SCELBAL's SAVE), otherwise tape.hex
+    python SCELBI_FSK.py tape.wav program.bas   -> a SCELBAL program from SAVE
     python SCELBI_FSK.py tape.wav program.bin   -> any other type, by naming the output
 
-The file extensions choose the conversion: .wav, .hex, .bin, or .txt/.asm/.src
-for MEA editor text.  Any type converts to any other.  Existing files are only
-replaced with --force.
+The file extensions choose the conversion: .wav, .hex, .bin, or a text file:
+.asm/.src for MEA, .bas/.sbl for SCELBAL, or .txt for either.  Any type converts
+to any other.  Existing files are only replaced with --force.
 
-MEA's assembler needs upper case, so .asm and .src files are converted to upper
-case when read.  Use --keep-case to prevent that, or --upper to do it to a .txt.
+MEA's assembler and SCELBAL need upper case, so .asm, .src, .bas and .sbl files
+are converted to upper case when read.  Use --keep-case to prevent that, or
+--upper to do it to a .txt.
+
+SCELBAL's LOAD and SAVE need the tape patch for SCELBAL.  LOAD replaces the
+program in memory.  Blank lines in .bas and .sbl files are left out, because a
+line without a line number makes SCELBAL stop.
 
 Uses the format read by SCELBI's standard page-77 tape PROM (also part of
 MEA).  Needs only the Python standard library.
@@ -28,7 +35,7 @@ Format:
              (P = even parity; H/L = page/low address; T = trailer)
   file       leader (idle tone), then H, L, data... per block, then trailer
 
-MEA editor workspace (E and W), stored from 010 000 octal:
+Text (MEA's E and W, SCELBAL's LOAD and SAVE), addressed to 010 000 octal:
   4 bytes    end-of-text pointer (low, page), line count (low, high)
   lines      7-bit ASCII with the top bit set, each followed by a zero byte
 """
@@ -54,8 +61,13 @@ ADDRESS_LIMIT = 0x4000                  # the 8008 has 14 address bits
 TEXT_START, TEXT_LIMIT = 0x0800, 0x3000 # MEA text buffer: 010 000 up to its PROMs
 LINE_MAX = 72
 
-TEXT_TYPES = (".txt", ".asm", ".src")
-SOURCE_TYPES = (".asm", ".src")         # assembly source: upper case unless --keep-case
+SCELBAL_LINE_MAX = 79                   # SCELBAL's line input buffer
+SCELBAL_TEXT_MAX = 0x10FF               # what LOAD can fit in 033 001 - 053 377
+
+ASSEMBLY_TYPES = (".asm", ".src")
+SCELBAL_TYPES = (".bas", ".sbl")
+SOURCE_TYPES = ASSEMBLY_TYPES + SCELBAL_TYPES   # upper case unless --keep-case
+TEXT_TYPES = (".txt",) + SOURCE_TYPES
 HEX_TYPES = (".hex", ".ihx", ".ihex")
 HELP_WORDS = ("help", "-help", "--help", "-h", "/?")
 
@@ -165,16 +177,20 @@ def write_bin(path, memory, start):
     return len(data) - len(memory)
 
 
-# ------------------------------------------------------ MEA editor workspace
+# ------------------------------------------------- MEA and SCELBAL text tapes
 
 def read_text(path, upper=None):
-    """Return memory holding the text as MEA's editor would store it.
+    """Return memory holding the text as MEA's W or SCELBAL's SAVE would write it.
 
     upper is True or False, or None to let the file extension decide.
     """
+    extension = os.path.splitext(path)[1].lower()
+    scelbal = extension in SCELBAL_TYPES
+    user = "SCELBAL" if scelbal else "MEA's assembler"
+    line_max = SCELBAL_LINE_MAX if scelbal else LINE_MAX
     automatic = upper is None
     if automatic:
-        upper = os.path.splitext(path)[1].lower() in SOURCE_TYPES
+        upper = extension in SOURCE_TYPES
     with open(path, encoding="utf-8-sig") as f:
         try:
             lines = f.read().split("\n")
@@ -186,9 +202,17 @@ def read_text(path, upper=None):
         raise ConvertError(f"{path}: contains no text")
 
     text = bytearray()
-    lowercase = converted = 0
+    lowercase = converted = count = 0
+    unnumbered = []
     for number, line in enumerate(lines, 1):
-        line = line.expandtabs().rstrip() or " "    # MEA stores a blank line as a space
+        line = line.expandtabs().rstrip()
+        if scelbal:
+            if not line:
+                continue
+            if not "0" <= line.lstrip()[0] <= "9":
+                unnumbered.append(number)
+        count += 1
+        line = line or " "              # MEA stores a blank line as a space
         if upper:
             converted += line != line.upper()
             line = line.upper()
@@ -196,26 +220,32 @@ def read_text(path, upper=None):
         for character in line:
             if not " " <= character <= "~":
                 raise ConvertError(f"{path}, line {number}: {character!r} is not plain ASCII")
-        if len(line) > LINE_MAX:
+        if len(line) > line_max:
             raise ConvertError(f"{path}, line {number}: {len(line)} characters; "
-                               f"MEA allows {LINE_MAX}")
+                               f"{'SCELBAL' if scelbal else 'MEA'} allows {line_max}")
         text += bytes(ord(character) | 0x80 for character in line) + b"\0"
     if converted and automatic:
-        print(f"note: converted {converted} line(s) to upper case for MEA's assembler; "
+        print(f"note: converted {converted} line(s) to upper case for {user}; "
               "use --keep-case to prevent this")
     if lowercase:
-        print(f"warning: {lowercase} line(s) contain lower case, which MEA's assembler does "
+        print(f"warning: {lowercase} line(s) contain lower case, which {user} may "
               "not accept; use --upper to convert", file=sys.stderr)
+    if unnumbered:
+        print(f"warning: {len(unnumbered)} line(s) have no line number, starting with line "
+              f"{unnumbered[0]} of the file; SCELBAL stops at such a line", file=sys.stderr)
 
     end = TEXT_START + 4 + len(text)
     if end >= TEXT_LIMIT:
         raise ConvertError(f"{path}: too long; at most {TEXT_LIMIT - TEXT_START - 5} bytes fit")
-    header = bytes([end & 0xFF, end >> 8, len(lines) & 0xFF, len(lines) >> 8])
+    if scelbal and len(text) > SCELBAL_TEXT_MAX:
+        raise ConvertError(f"{path}: too long for SCELBAL; it needs {len(text)} bytes and "
+                           f"{SCELBAL_TEXT_MAX} fit")
+    header = bytes([end & 0xFF, end >> 8, count & 0xFF, count >> 8])
     return dict(enumerate(header + text + b"\0", TEXT_START))  # W also saves the byte at end
 
 
 def workspace_lines(memory):
-    """Return (lines, problems), or None if memory is not an editor workspace."""
+    """Return (lines, problems), or None if memory is not an MEA or SCELBAL text."""
     if min(memory) != TEXT_START or not all(TEXT_START + i in memory for i in range(5)):
         return None
     end = memory[TEXT_START] | memory[TEXT_START + 1] << 8
@@ -583,7 +613,15 @@ def save(path, kind, memory, args):
         describe(memory)
         workspace = workspace_lines(memory)
         if workspace:
-            print("note: this is an MEA editor workspace. In MEA, type K then E to load it.")
+            extension = os.path.splitext(args.source)[1].lower()
+            if extension in SCELBAL_TYPES:
+                print("note: this is a SCELBAL program. In SCELBAL, type LOAD to load it "
+                      "(needs the tape patch).")
+            elif extension in ASSEMBLY_TYPES:
+                print("note: this is an MEA editor workspace. In MEA, type K then E to load it.")
+            else:
+                print("note: this is text. In MEA, type K then E to load it; in SCELBAL, type "
+                      "LOAD.")
         elif any(address >= 0x3000 for address in memory):
             print("note: some of this loads at page 060 or above, where the MEA and tape "
                   "PROMs live.")
@@ -597,8 +635,8 @@ def save(path, kind, memory, args):
         print(f"{path}: {len(memory)} bytes")
         describe(memory)
         if workspace_lines(memory):
-            print("note: this looks like an MEA editor workspace. Give an output name ending in "
-                  ".txt\n      to get it as text.")
+            print("note: this looks like text from MEA's editor or SCELBAL. Give an output name "
+                  "ending in\n      .txt or .bas to get it as text.")
         return []
     if kind == "bin":
         filler = write_bin(path, memory, args.start)
@@ -612,8 +650,8 @@ def save(path, kind, memory, args):
         return []
     workspace = workspace_lines(memory)
     if workspace is None:
-        raise ConvertError("this is not an MEA editor workspace, so it cannot be saved as text; "
-                           "use a .hex or .bin output instead")
+        raise ConvertError("this is not text from MEA's editor or SCELBAL, so it cannot be saved "
+                           "as text; use a .hex or .bin output instead")
     lines, problems = workspace
     with open(path, "w", encoding="ascii", newline="\n") as f:
         f.writelines(line + "\n" for line in lines)
@@ -689,13 +727,13 @@ def main():
     parser = argparse.ArgumentParser(
         formatter_class=argparse.RawDescriptionHelpFormatter,
         description=__doc__.split("Uses the format")[0])
-    parser.add_argument("source", help="input: .wav, .hex, .bin, or .txt/.asm/.src")
+    parser.add_argument("source", help="input: .wav, .hex, .bin, or .txt/.asm/.src/.bas/.sbl")
     parser.add_argument("target", nargs="?",
                         help="output; if left out, chosen as shown above")
     parser.add_argument("--force", action="store_true", help="replace existing output files")
     case = parser.add_mutually_exclusive_group()
     case.add_argument("--upper", dest="upper", action="store_true", default=None,
-                      help="convert text to upper case (default for .asm and .src)")
+                      help="convert text to upper case (default for all text but .txt)")
     case.add_argument("--keep-case", dest="upper", action="store_false", default=None,
                       help="leave upper and lower case as they are (default for .txt)")
     parser.add_argument("--start", type=octal_address, default=0, metavar="PPPLLL",
